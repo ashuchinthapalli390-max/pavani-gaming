@@ -147,12 +147,33 @@ async function fetchTokenMeta(
   };
 }
 
+const GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
+
+/**
+ * GOOGLE_TOKEN_URI is optional. Tolerates copy-paste slips (leading "=", quotes, spaces) and only ever accepts
+ * Google's own token host, because this request carries the refresh token and client secret.
+ */
+function googleTokenEndpoint(): string {
+  const raw = (process.env.GOOGLE_TOKEN_URI ?? "").trim().replace(/^=+/, "").trim().replace(/^["']|["']$/g, "");
+  if (!raw) return GOOGLE_TOKEN_ENDPOINT;
+  try {
+    const u = new URL(raw);
+    if (u.protocol === "https:" && (u.hostname === "oauth2.googleapis.com" || u.hostname === "accounts.google.com")) {
+      return u.toString();
+    }
+  } catch {
+    /* fall through */
+  }
+  console.warn("[ytanalytics] GOOGLE_TOKEN_URI is not a Google token URL; using the default endpoint.");
+  return GOOGLE_TOKEN_ENDPOINT;
+}
+
 async function tryRefreshWithClient(
   refreshToken: string,
   clientId: string,
   clientSecret: string,
 ): Promise<{ ok: true; accessToken: string; expiresIn: number; scopes: string[] } | { ok: false; error: string }> {
-  const res = await fetch(process.env.GOOGLE_TOKEN_URI || "https://oauth2.googleapis.com/token", {
+  const res = await fetch(googleTokenEndpoint(), {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
@@ -165,7 +186,8 @@ async function tryRefreshWithClient(
     signal: AbortSignal.timeout(10_000),
   }).catch((e: Error) => ({ ok: false as const, status: 0, errorMsg: e.message }));
 
-  if (!("json" in res)) return { ok: false, error: res.errorMsg };
+  // Network/config failure, not an expired token — say so instead of blaming the refresh token.
+  if (!("json" in res)) return { ok: false, error: `could not reach Google's token endpoint: ${res.errorMsg}` };
   const data = (await res.json().catch(() => ({}))) as {
     access_token?: string;
     expires_in?: number;
